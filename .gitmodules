@@ -1,0 +1,23 @@
+[submodule "reference/xmrig"]
+	path = reference/xmrig
+	url = https://github.com/xmrig/xmrig.git
+
+[submodule "reference/monero"]
+	path = reference/monero
+	url = https://github.com/monero-project/monero.git
+
+[submodule "reference/bitcoin"]
+	path = reference/bitcoin
+	url = https://github.com/bitcoin/bitcoin.git
+
+[submodule "reference/cpuminer"]
+	path = reference/cpuminer
+	url = https://github.com/pooler/cpuminer.git
+
+[submodule "reference/randomx"]
+	path = reference/randomx
+	url = https://github.com/tevador/RandomX.git
+
+[submodule "reference/xnuva-randomx"]
+	path = reference/xnuva-randomx
+	url = https://github.com/Xnuva-Blockchain-Project/Xnuva-RandomX-Engine.git
