@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 #include <xnuva/mining/engine.h>
+#include <xnuva/mining/header80.h>
 #include <chrono>
 #include <mutex>
 #include <set>
@@ -38,6 +39,17 @@ template<class Predicate> void wait_for(Predicate ready) {
     require(ready());
 }
 int main() {
+    Header80 original{};
+    original[75] = 0xab;
+    auto header = WithNonce(original, 0x12345678U);
+    require(header[75] == 0xab && header[76] == 0x78 && header[77] == 0x56 &&
+            header[78] == 0x34 && header[79] == 0x12 && original[76] == 0);
+    Uint256LE hash{}, target{};
+    target[31] = 1; hash[0] = 255;
+    require(MeetsTarget(hash, target));
+    hash[31] = 2;
+    require(!MeetsTarget(hash, target));
+    require(MeetsTarget(target, target));
     Engine engine;
     require(engine.status().state == State::stopped);
     for (auto result : {Submission::accepted, Submission::stale, Submission::rejected}) {
