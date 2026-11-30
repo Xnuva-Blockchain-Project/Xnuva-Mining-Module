@@ -38,6 +38,23 @@ template<class Predicate> void wait_for(Predicate ready) {
     while (!ready() && std::chrono::steady_clock::now() < deadline) std::this_thread::sleep_for(1ms);
     require(ready());
 }
+struct Slow final : Adapter {
+    std::atomic<unsigned> submitted{0};
+    bool early_hit{false};
+    std::shared_ptr<const Work> acquire(std::optional<std::string> exhausted,std::stop_token) override {
+        if (exhausted) return {};
+        auto w=std::make_shared<Work>();
+        w->id="slow"; w->algorithm="synthetic";
+        return w;
+    }
+    bool hash(const Work&,std::uint32_t nonce,unsigned,std::stop_token) override {
+        std::this_thread::sleep_for(5ms);
+        return early_hit && nonce==0;
+    }
+    Submission submit(const Work&,std::uint32_t nonce,std::stop_token) override {
+        require(nonce==0); ++submitted; return Submission::accepted;
+    }
+};
 int main() {
     Header80 original{};
     original[75] = 0xab;
@@ -55,7 +72,7 @@ int main() {
     for (auto result : {Submission::accepted, Submission::stale, Submission::rejected}) {
         auto adapter = std::make_shared<Fake>();
         adapter->hit = true; adapter->result = result;
-        engine.start(adapter, {3, 2, 5ms});
+        engine.start(adapter, {1, 2, 5ms});
         wait_for([&] { return engine.status().state == State::waiting; });
         engine.stop();
         auto status = engine.status();
@@ -75,4 +92,24 @@ int main() {
     wait_for([&] { return engine.status().state == State::faulted; });
     engine.stop();
     require(engine.status().state == State::faulted);
+
+    auto slow=std::make_shared<Slow>();
+    engine.start(slow,{4,4096,5ms});
+    wait_for([&]{ return engine.status().hashes>=16; });
+    std::this_thread::sleep_for(350ms);
+    auto live=engine.status();
+    require(live.state==State::hashing && live.hashes>16 && live.hashes_per_second>0);
+    const auto stop_start=std::chrono::steady_clock::now();
+    engine.stop();
+    require(std::chrono::steady_clock::now()-stop_start<1s);
+    auto stopped=engine.status();
+    require(stopped.hashes>=live.hashes && stopped.hashes_per_second==0 && stopped.session_hashes_per_second>0);
+    std::this_thread::sleep_for(100ms);
+    require(engine.status().session_hashes_per_second==stopped.session_hashes_per_second);
+
+    slow=std::make_shared<Slow>(); slow->early_hit=true;
+    engine.start(slow,{4,4096,5ms});
+    wait_for([&]{ return engine.status().accepted==1; });
+    engine.stop();
+    require(slow->submitted==1 && engine.status().hashes<100);
 }

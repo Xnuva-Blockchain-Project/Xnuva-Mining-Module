@@ -33,7 +33,11 @@ void Engine::start(std::shared_ptr<Adapter> adapter, Options options)
         std::lock_guard lock(status_mutex_);
         status_ = {};
         status_.state = State::starting;
-        started_ = std::chrono::steady_clock::now();
+        started_ = Clock::now();
+        ended_ = {};
+        completed_hashes_.store(0);
+        samples_.clear();
+        samples_.push_back({started_,0});
     }
     try {
         thread_ = std::jthread([this, adapter = std::move(adapter), options](std::stop_token stop) {
@@ -55,11 +59,35 @@ void Engine::stop()
     }
     std::lock_guard lock(status_mutex_);
     if (status_.state != State::faulted) status_.state = State::stopped;
+    if (started_ != Clock::time_point{} && ended_ == Clock::time_point{}) ended_ = Clock::now();
+}
+void Engine::sample_locked(Clock::time_point now, std::uint64_t hashes) const
+{
+    if (samples_.empty() || now-samples_.back().time>=std::chrono::milliseconds{250})
+        samples_.push_back({now,hashes});
+    const auto cutoff=now-std::chrono::seconds{5};
+    while (samples_.size()>1 && samples_[1].time<=cutoff)
+        samples_.pop_front();
 }
 Status Engine::status() const
 {
     std::lock_guard lock(status_mutex_);
-    return status_;
+    auto result=status_;
+    result.hashes=completed_hashes_.load();
+    const auto now=ended_==Clock::time_point{}?Clock::now():ended_;
+    if (started_!=Clock::time_point{}) {
+        const auto duration=std::chrono::duration<double>(now-started_).count();
+        result.session_hashes_per_second=duration>0?result.hashes/duration:0;
+    }
+    result.hashes_per_second=0;
+    if (result.state==State::hashing) {
+        sample_locked(now,result.hashes);
+        const auto& oldest=samples_.front();
+        const auto duration=std::chrono::duration<double>(now-oldest.time).count();
+        if (duration>=0.25)
+            result.hashes_per_second=(result.hashes-oldest.hashes)/duration;
+    }
+    return result;
 }
 void Engine::run(std::stop_token stop, std::shared_ptr<Adapter> adapter, Options options) noexcept
 {
@@ -97,7 +125,7 @@ void Engine::run(std::stop_token stop, std::shared_ptr<Adapter> adapter, Options
             exhausted.reset();
             auto first = cursor.next;
             auto last = std::min(cursor.end, first + std::uint64_t(options.threads) * options.hashes_per_worker);
-            std::atomic<std::uint64_t> count{0}, candidates{0}, winner{NONCE_LIMIT};
+            std::atomic<std::uint64_t> candidates{0}, winner{NONCE_LIMIT};
             std::atomic<bool> failed{false};
             {
                 std::lock_guard lock(status_mutex_);
@@ -113,9 +141,12 @@ void Engine::run(std::stop_token stop, std::shared_ptr<Adapter> adapter, Options
                     workers.emplace_back([&, i] {
                         try {
                             for (auto n = first + i; n < last && !stop.stop_requested() &&
-                                 !failed.load(); n += options.threads) {
+                                 !failed.load() && winner.load()==NONCE_LIMIT; n += options.threads) {
                                 const bool hit = adapter->hash(*work, static_cast<std::uint32_t>(n), i, stop);
-                                ++count;
+                                // The adapter may return early on cancellation; avoid counting
+                                // an ambiguous result as a completed hash.
+                                if (stop.stop_requested()) break;
+                                completed_hashes_.fetch_add(1,std::memory_order_relaxed);
                                 if (hit) {
                                     ++candidates;
                                     auto unset = NONCE_LIMIT;
@@ -127,12 +158,10 @@ void Engine::run(std::stop_token stop, std::shared_ptr<Adapter> adapter, Options
                 }
             } // join every worker before touching template or adapter submission
             cursor.next = last;
-            const auto elapsed = std::chrono::duration<double>(std::chrono::steady_clock::now() - started_).count();
             {
                 std::lock_guard lock(status_mutex_);
-                status_.hashes += count.load();
                 status_.candidates += candidates.load();
-                status_.hashes_per_second = elapsed > 0 ? status_.hashes / elapsed : 0;
+                sample_locked(Clock::now(),completed_hashes_.load());
             }
             if (failed.load()) throw std::runtime_error("hash worker failed");
             if (stop.stop_requested()) break;
@@ -149,10 +178,12 @@ void Engine::run(std::stop_token stop, std::shared_ptr<Adapter> adapter, Options
         }
         std::lock_guard lock(status_mutex_);
         status_.state = State::stopped;
+        ended_ = Clock::now();
         status_.hashes_per_second = 0;
     } catch (...) {
         std::lock_guard lock(status_mutex_);
         status_.state = State::faulted;
+        ended_ = Clock::now();
         status_.hashes_per_second = 0;
         status_.error = "mining adapter or worker failure";
     }

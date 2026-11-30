@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: MIT
 #pragma once
 #include <chrono>
+#include <atomic>
+#include <deque>
 #include <cstdint>
 #include <memory>
 #include <mutex>
@@ -49,7 +51,9 @@ struct Status {
     State state{State::stopped};
     std::string algorithm;
     std::uint64_t hashes{0}, candidates{0}, accepted{0}, stale{0}, rejected{0};
+    // Approximate rolling five-second rate; zero outside active hashing.
     double hashes_per_second{0};
+    double session_hashes_per_second{0};
     std::string error;
 };
 
@@ -68,7 +72,13 @@ private:
     mutable std::mutex status_mutex_;
     std::mutex lifecycle_mutex_;
     Status status_;
-    std::chrono::steady_clock::time_point started_{};
+    std::atomic<std::uint64_t> completed_hashes_{0};
+    using Clock = std::chrono::steady_clock;
+    struct Sample { Clock::time_point time; std::uint64_t hashes; };
+    mutable std::deque<Sample> samples_;
+    void sample_locked(Clock::time_point now, std::uint64_t hashes) const;
+    Clock::time_point started_{};
+    Clock::time_point ended_{};
     std::jthread thread_;
 };
 } // namespace xnuva::mining
