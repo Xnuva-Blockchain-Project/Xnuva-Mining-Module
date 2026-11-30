@@ -27,3 +27,25 @@ if(XNUVA_MINING_STANDALONE)
     add_test(NAME xnuva_scrypt_vector COMMAND xnuva-pow-worker --selftest)
   endif()
 endif()
+
+# Experimental isolated continuous mining candidate. Not installed by default.
+option(XNUVA_MINING_RANDOMX_WORKER "Build pinned RandomX V2 regtest proof worker" OFF)
+if(XNUVA_MINING_RANDOMX_WORKER)
+  include(FetchContent)
+  find_package(OpenSSL REQUIRED COMPONENTS Crypto)
+  FetchContent_Declare(xnuva_mining_randomx
+    GIT_REPOSITORY https://github.com/Xnuva-Blockchain-Project/Xnuva-RandomX-Engine.git
+    GIT_TAG 546a21488dc3a03588094b4e9bdff6535534bcef
+    GIT_SHALLOW FALSE)
+  FetchContent_MakeAvailable(xnuva_mining_randomx)
+  add_executable(xnuva-randomx-worker src/randomx_worker.cpp)
+  target_link_libraries(xnuva-randomx-worker PRIVATE xnuva::mining
+      xnuva::randomx_foundation OpenSSL::Crypto)
+  if(XNUVA_MINING_TESTS)
+    find_package(Python3 REQUIRED COMPONENTS Interpreter)
+    add_test(NAME aurzola_regtest_template_tests
+      COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/aurzola_template_tests.py")
+    set_tests_properties(aurzola_regtest_template_tests PROPERTIES
+      ENVIRONMENT "PYTHONDONTWRITEBYTECODE=1")
+  endif()
+endif()
